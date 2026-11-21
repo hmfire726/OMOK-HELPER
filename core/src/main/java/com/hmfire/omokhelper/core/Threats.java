@@ -67,11 +67,13 @@ final class Threats {
 
     /** color의 5목 자리 (없으면 -1). count에 서로 다른 자리 수(최대 2)를 넣는다 */
     static int fivePoint(Position p, int color, int[] count) {
+        int ci = color - 1;
+        int[] list = p.hotList[ci];
         int first = -1, n = 0;
-        for (int c = 0; c < p.area; c++) {
-            if (p.board[c] != Position.EMPTY || p.near[c] == 0) continue;
+        for (int i = 0, end = p.hotCount[ci]; i < end; i++) {
+            int c = list[i];
             if (p.makesFive(color, c)) {
-                if (first < 0) first = c;
+                if (first < 0 || c < first) first = c;
                 if (++n >= 2) break;
             }
         }
@@ -81,9 +83,10 @@ final class Threats {
 
     /** color가 다음 수에 막을 수 없는 모양(열린4, 4-4)을 만들 수 있는가 */
     static boolean hasWinThreat(Position p, int color) {
-        for (int c = 0; c < p.area; c++) {
-            if (p.board[c] != Position.EMPTY || p.near[c] == 0) continue;
-            if (level(p, color, c) >= L_WIN) return true;
+        int ci = color - 1;
+        int[] list = p.hotList[ci];
+        for (int i = 0, end = p.hotCount[ci]; i < end; i++) {
+            if (level(p, color, list[i]) >= L_WIN) return true;
         }
         return false;
     }

@@ -117,7 +117,10 @@ public final class Engine {
                 if (result.moves.size() >= topN) break;
             }
             result.line = new int[]{oppFives.get(0)};
-            result.headline = cantBlock ? "상대 4가 두 곳 — 막기 어려움" : "상대 4 — 바로 막아야 함";
+            boolean blockForbidden = !cantBlock && !pos.isLegal(me, oppFives.get(0));
+            result.headline = cantBlock ? "상대 4가 두 곳 — 막기 어려움"
+                    : blockForbidden ? "상대 4를 막을 자리가 금수 — 진 판 (금수 유도에 걸림)"
+                    : "상대 4 — 바로 막아야 함";
             if (!cantBlock && pos.isLegal(me, oppFives.get(0))) {
                 // 막은 다음의 예상 수순도 읽어서 보여 준다
                 pos.play(oppFives.get(0));
@@ -160,7 +163,25 @@ public final class Engine {
         }
         if (clock.cancelled) return finish(result, start);
 
-        // 4) 깊이 탐색
+        // 4) 경험 수: 지난 대국 복기에서 "여기서는 이 수"라고 배운 국면
+        int learned = experience ? Experience.lookup(pos) : -1;
+        if (learned >= 0) {
+            result.moves.add(new Analysis.Suggestion(learned,
+                    "경험 수 (지난 대국 복기로 배움) · " + describe(learned, me, opp), 0, false, false));
+            result.line = new int[]{learned};
+            result.headline = "지난 대국에서 배운 국면";
+            if (topN > 1) {
+                Analysis tmp = new Analysis(pos.size, me);
+                List<Analysis.Suggestion> rest = searchRoot(Math.max(50, thinkMs - (System.currentTimeMillis() - start)), topN, tmp);
+                for (Analysis.Suggestion s : rest) {
+                    if (s.cell != learned && result.moves.size() < topN) result.moves.add(s);
+                }
+                result.depth = tmp.depth;
+            }
+            return finish(result, start);
+        }
+
+        // 5) 깊이 탐색
         clock.deadline = start + thinkMs;
         List<Analysis.Suggestion> list = searchRoot(thinkMs - (System.currentTimeMillis() - start), topN, result);
         result.moves.addAll(list);
@@ -209,7 +230,7 @@ public final class Engine {
         boolean[] relevant = new boolean[count];
         final long rootEnd = clock.deadline;
         pos.pass();
-        clock.until(System.currentTimeMillis() + Math.max(25, budgetMs / 14));
+        clock.until(System.currentTimeMillis() + Math.max(30, budgetMs / 9));
         int[] oppWin = threats.vcf(opp, 30);
         String oppKind = "VCF";
         if (oppWin == null && !clock.stopped) {
@@ -217,7 +238,7 @@ public final class Engine {
             oppKind = "VCT";
         }
         pos.pass();
-        long searchEnd = rootEnd;
+        long searchEnd;
         if (oppWin != null) {
             // 상대 수순을 끊을 수 있는 수(수순 위의 자리, 상대 공격수와 같은 줄 4칸 안, 나의 반격)만 살아남을 수 있다.
             // 나머지는 상대 수순이 그대로 통하므로 지는 수. 살아남을 수 있는 수는 탐색 뒤에 순위대로 확인한다.
@@ -229,7 +250,12 @@ public final class Engine {
             }
             if (!anyRelevant) Arrays.fill(stillLoses, false); // 모두 진다면 순위는 일반 탐색에 맡긴다
             long now2 = System.currentTimeMillis();
-            searchEnd = now2 + (rootEnd - now2) * 60 / 100;
+            // 상대 필승 수순이 있는 날카로운 국면: 수 읽기보다 "이 수 두면 지는가" 확인에 시간을 더 쓴다
+            searchEnd = now2 + (rootEnd - now2) * 45 / 100;
+        } else {
+            // 상대 위협이 안 보여도, 내 수가 새 위협을 만들 수 있으므로(렌주 금수 등) 확인할 시간을 남긴다
+            long now2 = System.currentTimeMillis();
+            searchEnd = now2 + (rootEnd - now2) * 70 / 100;
         }
         clock.until(searchEnd);
 
@@ -286,31 +312,47 @@ public final class Engine {
             }
         }
 
-        if (oppWin != null) {
-            // 추천할 수를 순위대로 확인: 두고 나서도 상대 필승 수순이 남으면 지는 수로 내린다
-            boolean vct = oppKind.equals("VCT");
+        // 안전 확인 (항상): 추천할 수를 순위대로 두어 보고, 두고 나서 상대에게 VCF나 VCT가 생기면 지는 수로 내린다.
+        // 지난 대국 복기에서, 상대 VCF만 확인하고 VCT를 놓치거나 위협 확인이 시간 초과로 비어 있어 진 판이 있었다.
+        // 찾아낸 상대 필승 수순은 모아 두고, 그 수순들을 모두 건드리지 못하는 후보는 확인 없이 내린다.
+        {
+            List<int[]> refutations = new ArrayList<>();
+            if (oppWin != null) refutations.add(oppWin);
             int safe = 0;
             int[] order = orderByScores(bestScores, count);
             for (int k = 0; k < count && safe < topN && !clock.cancelled; k++) {
                 int i = order[k];
-                if (stillLoses[i] || !relevant[i]) continue;
+                if (stillLoses[i]) continue;
+                if (bestScores[i] >= WIN_SURE) {
+                    safe++;
+                    continue;
+                }
+                boolean affectsAll = true;
+                for (int[] r : refutations) affectsAll &= canAffect(moves[i], r, me);
+                if (!affectsAll) {
+                    demote(i, bestScores, bestLines, moves, stillLoses);
+                    continue;
+                }
                 long left = rootEnd - System.currentTimeMillis();
                 if (left < 5) break;
                 pos.play(moves[i]);
-                clock.start(Math.max(5, left / Math.max(1, Math.min(2, topN - safe))));
-                boolean loses = threats.vcf(opp, 30) != null;
-                if (!loses && vct && !clock.stopped) loses = threats.vct(opp, VCT_DEPTH) != null;
+                // 실제로 둘 1순위 후보에게 시간을 대부분 준다
+                clock.start(Math.max(5, safe == 0 ? left * 3 / 4 : left / Math.max(1, topN - safe)));
+                int[] w = threats.vcf(opp, 30);
+                String kind = "VCF";
+                if (w == null && !clock.stopped) {
+                    w = threats.vct(opp, VCT_DEPTH);
+                    kind = "VCT";
+                }
                 boolean sure = !clock.stopped;
                 pos.undo();
-                if (loses) {
-                    stillLoses[i] = true;
-                    if (bestScores[i] > -WIN_SURE) {
-                        bestScores[i] = -WIN_SURE - 401 + Math.max(-400, Math.min(400, bestScores[i] / 100));
-                    }
-                    if (bestLines[i] != null) bestLines[i] = new int[]{moves[i]};
+                if (w != null) {
+                    demote(i, bestScores, bestLines, moves, stillLoses);
+                    reasons[i] = reasons[i] + " — 두면 상대 " + kind;
+                    refutations.add(w);
                 } else {
                     safe++;
-                    if (sure) reasons[i] = "상대 " + oppKind + " 차단 · " + reasons[i];
+                    if (sure && oppWin != null) reasons[i] = "상대 " + oppKind + " 차단 · " + reasons[i];
                 }
             }
         }
@@ -337,6 +379,13 @@ public final class Engine {
         }
         result.depth = completedDepth;
         return out;
+    }
+
+    /** 지는 수로 내리되 서로의 순서는 유지 */
+    private static void demote(int i, int[] scores, int[][] lines, int[] moves, boolean[] stillLoses) {
+        stillLoses[i] = true;
+        if (scores[i] > -WIN_SURE) scores[i] = -WIN_SURE - 401 + Math.max(-400, Math.min(400, scores[i] / 100));
+        lines[i] = new int[]{moves[i]};
     }
 
     /** 이 수가 상대의 필승 수순(line: 공격, 응수, 공격 …)에 영향을 줄 수 있는가 */
@@ -388,6 +437,9 @@ public final class Engine {
     // ------------------------------------------------------------------ 알파-베타
 
     private int winningMove;
+    /** 경험 수(지난 대국에서 배운 국면)를 쓸지 */
+    boolean experience = true;
+    private final int[] fiveCountBuf = new int[1];
 
     private int search(int depth, int alpha, int beta, int ply) {
         pvLen[ply] = 0;
@@ -395,22 +447,16 @@ public final class Engine {
         final int me = pos.toMove, opp = 3 - me;
         if (ply >= MAX_PLY - 2) return evaluate(ply);
 
-        // 바로 5목 / 상대 4
-        int oppFive = -1, oppFiveCount = 0;
-        final int area = pos.area;
-        final int[] board = pos.board, near = pos.near;
-        for (int c = 0; c < area; c++) {
-            if (board[c] != Position.EMPTY || near[c] == 0) continue;
-            if (pos.makesFive(me, c)) {
-                pv[ply][0] = c;
-                pvLen[ply] = 1;
-                return WIN - ply - 1;
-            }
-            if (pos.makesFive(opp, c)) {
-                if (oppFive != c) oppFiveCount++;
-                oppFive = c;
-            }
+        // 바로 5목 / 상대 4 (뜨거운 칸만 보면 된다)
+        int myFive = Threats.fivePoint(pos, me, null);
+        if (myFive >= 0) {
+            pv[ply][0] = myFive;
+            pvLen[ply] = 1;
+            return WIN - ply - 1;
         }
+        int[] fiveCount = fiveCountBuf;
+        int oppFive = Threats.fivePoint(pos, opp, fiveCount);
+        int oppFiveCount = fiveCount[0];
         if (oppFiveCount >= 2) return -(WIN - ply - 2);
         if (oppFiveCount == 1) {
             if (!pos.isLegal(me, oppFive)) return -(WIN - ply - 2);
@@ -687,6 +733,10 @@ public final class Engine {
     int[] findVctWithin(int attacker, int maxThreats, long ms) {
         clock.start(ms);
         return threats.vct(attacker, maxThreats);
+    }
+
+    long nodes() {
+        return clock.nodes;
     }
 
     /** 마지막 탐색이 시간 제한으로 중간에 멈췄는가 */

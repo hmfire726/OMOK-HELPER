@@ -18,7 +18,7 @@ final class ThreatSearch {
     /** VCT에서 한 국면에 검토할 열린3 수 최대 개수 */
     private static final int THREE_LIMIT = 10;
     /** VCT 깊이가 다 됐을 때 덧붙여 보는 VCF 길이 */
-    private static final int VCF_TAIL = 10;
+    private static final int VCF_TAIL = 6;
 
     private static final long KEY_VCF = 0x5DEECE66DL * 0x9E3779B97F4A7C15L;
     private static final long KEY_VCT = 0xC2B2AE3D27D4EB4FL;
@@ -34,10 +34,13 @@ final class ThreatSearch {
     private final boolean[] trap = new boolean[MAX_PLY + 2];
 
     // 결과 기억: 이긴 결과는 그 깊이 이상에서, 진 결과는 그 깊이 이하에서 그대로 쓸 수 있다
-    private static final int TT_BITS = 17;
+    private static final int TT_BITS = 18;
     private final long[] ttKey = new long[1 << TT_BITS];
     private final byte[] ttDepth = new byte[1 << TT_BITS];
     private final byte[] ttWin = new byte[1 << TT_BITS];
+
+    private final int[] seen;
+    private int stampSeq;
 
     /** 마지막으로 찾은 수순이 흑의 금수를 이용하는가 */
     boolean lastUsedForbidden;
@@ -45,6 +48,7 @@ final class ThreatSearch {
     ThreatSearch(Position pos, Clock clock) {
         this.pos = pos;
         this.clock = clock;
+        this.seen = new int[pos.area];
     }
 
     /** attacker 차례에서 연속 4로 이기는 수순 (없거나 시간이 다 되면 null) */
@@ -138,16 +142,15 @@ final class ThreatSearch {
         int known = probe(key, depth);
         if (known != 0 && ply > 0) return known > 0;
 
-        final int area = pos.area;
-        final int[] board = pos.board, near = pos.near;
         int[] fours = new int[48];
         int[] fourPrio = new int[48];
         int nf = 0;
         int[] threes = new int[64];
         int[] threePrio = new int[64];
         int nt = 0;
-        for (int c = 0; c < area; c++) {
-            if (board[c] != Position.EMPTY || near[c] == 0) continue;
+        final int[] hot = pos.hotList[att - 1];
+        for (int h = 0, end = pos.hotCount[att - 1]; h < end; h++) {
+            int c = hot[h];
             int lv = Threats.level(pos, att, c);
             if (lv == Threats.ILLEGAL || lv == Threats.L_NONE) continue;
             if (lv >= Threats.L_WIN) {
@@ -228,18 +231,23 @@ final class ThreatSearch {
         if (known != 0) return known > 0;
 
         // 방어 후보: 공격자가 4를 만들 수 있는 모든 자리(열린3의 양 끝·띈 자리 포함) + 나의 4 반격
-        final int area = pos.area;
-        final int[] board = pos.board, near = pos.near;
         int[] moves = new int[96];
         int[] prio = new int[96];
         int n = 0;
-        for (int c = 0; c < area && n < moves.length; c++) {
-            if (board[c] != Position.EMPTY || near[c] == 0) continue;
-            boolean counter = Threats.hasFour(pos, def, c);
-            if (!counter && !Threats.hasFour(pos, att, c)) continue;
-            if (!pos.isLegal(def, c)) continue;
-            moves[n] = c;
-            prio[n++] = (counter ? 1_000_000 : 0) + Threats.value(pos, att, c) + Threats.value(pos, def, c);
+        int stamp = ++stampSeq;
+        for (int side = 0; side < 2; side++) {
+            int color = side == 0 ? def : att;
+            final int[] hot = pos.hotList[color - 1];
+            for (int h = 0, end = pos.hotCount[color - 1]; h < end && n < moves.length; h++) {
+                int c = hot[h];
+                if (seen[c] == stamp) continue;
+                seen[c] = stamp;
+                boolean counter = Threats.hasFour(pos, def, c);
+                if (!counter && !Threats.hasFour(pos, att, c)) continue;
+                if (!pos.isLegal(def, c)) continue;
+                moves[n] = c;
+                prio[n++] = (counter ? 1_000_000 : 0) + Threats.value(pos, att, c) + Threats.value(pos, def, c);
+            }
         }
         sort(moves, prio, n);
         boolean recorded = false;

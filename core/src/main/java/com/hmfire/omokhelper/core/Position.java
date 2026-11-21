@@ -38,6 +38,15 @@ public final class Position {
     private final int[][] neighbours;
     private final byte[] blackTable;
 
+    /**
+     * "뜨거운 칸": 그 색이 두면 어느 방향으로든 닫힌3 이상(3, 열린3, 4, 열린4, 5 …)이 되는 빈칸.
+     * 위협 탐색은 이 칸들만 보면 되므로 판 전체(225칸)를 훑지 않는다. 돌을 놓고 물 때 바로 갱신된다.
+     */
+    final int[][] hotList = new int[2][];
+    final int[] hotCount = new int[2];
+    private final int[][] hotIndex = new int[2][];
+    private final byte[][] hotDirs = new byte[2][];
+
     private final int[] history;
     private int moveCount;
     int toMove = BLACK;
@@ -54,6 +63,12 @@ public final class Position {
         this.near = new int[area];
         this.history = new int[area + 8];
         this.blackTable = rule == Rule.RENJU ? Shape.EXACT_FIVE : Shape.LONG_WINS;
+        for (int c = 0; c < 2; c++) {
+            hotList[c] = new int[area];
+            hotIndex[c] = new int[area];
+            java.util.Arrays.fill(hotIndex[c], -1);
+            hotDirs[c] = new byte[area];
+        }
         this.neighbours = new int[4][area * Shape.SPAN];
         for (int d = 0; d < 4; d++) {
             for (int cell = 0; cell < area; cell++) {
@@ -162,8 +177,8 @@ public final class Position {
 
     private void computeShape(int cell, int d) {
         if (board[cell] != EMPTY) {
-            shape[0][d][cell] = Shape.NONE;
-            shape[1][d][cell] = Shape.NONE;
+            setShape(0, d, cell, (byte) Shape.NONE);
+            setShape(1, d, cell, (byte) Shape.NONE);
             return;
         }
         int codeB = 0, codeW = 0;
@@ -186,8 +201,28 @@ public final class Position {
                 }
             }
         }
-        shape[0][d][cell] = blackTable[codeB];
-        shape[1][d][cell] = Shape.LONG_WINS[codeW];
+        setShape(0, d, cell, blackTable[codeB]);
+        setShape(1, d, cell, Shape.LONG_WINS[codeW]);
+    }
+
+    private void setShape(int ci, int d, int cell, byte v) {
+        byte old = shape[ci][d][cell];
+        if (old == v) return;
+        shape[ci][d][cell] = v;
+        boolean wasHot = old >= Shape.THREE, isHot = v >= Shape.THREE;
+        if (wasHot == isHot) return;
+        if (isHot) {
+            if (hotDirs[ci][cell]++ == 0) {
+                hotIndex[ci][cell] = hotCount[ci];
+                hotList[ci][hotCount[ci]++] = cell;
+            }
+        } else if (--hotDirs[ci][cell] == 0) {
+            int at = hotIndex[ci][cell];
+            int last = hotList[ci][--hotCount[ci]];
+            hotList[ci][at] = last;
+            hotIndex[ci][last] = at;
+            hotIndex[ci][cell] = -1;
+        }
     }
 
     /** color가 cell에 두었을 때 d 방향 모양 */

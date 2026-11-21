@@ -29,6 +29,9 @@ jobs:
       - name: APK 이름 정리
         run: cp app/build/outputs/apk/release/app-release.apk OmokHelper.apk
 
+      - name: 경험 기억 파일이 APK에 들어갔는지 확인
+        run: unzip -l OmokHelper.apk | grep -q 'com/hmfire/omokhelper/core/experience.txt'
+
       - uses: actions/upload-artifact@v4
         with:
           name: OmokHelper-apk
